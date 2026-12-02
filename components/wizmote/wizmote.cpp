@@ -1,31 +1,38 @@
 #include "wizmote.h"
+
 #include "esphome/core/log.h"
 
-namespace esphome {
-namespace wizmote {
+namespace esphome::wizmote {
 
-void WizMoteListener::on_esp_now_message(esp_now::ESPNowPacket packet) {
-  // Drop oversized packets (like WiZ SpaceSense/status payloads) 
-  // to prevent heap memory corruption and CPU watchdog panics. 
-  // Standard WiZmote packets are 13 bytes.
-  if (packet.get_data().size() > 20) {
-    return; 
+static const char *const TAG = "wizmote";
+
+WizMotePacket WizMotePacket::build(const espnow::ESPNowRecvInfo &info, const uint8_t *data, uint8_t size) {
+  WizMotePacket packet;
+  memcpy(packet.bssid, info.src_addr, ESP_NOW_ETH_ALEN);
+  memcpy(&packet.program, data, size);
+  return packet;
+}
+
+void WizMoteListener::setup() { espnow::global_esp_now->register_broadcasted_handler(this); }
+
+bool WizMoteListener::on_broadcasted(const espnow::ESPNowRecvInfo &info, const uint8_t *data, uint8_t size) {
+  WizMotePacket wizmote = WizMotePacket::build(info, data, size);
+
+  ESP_LOGV(TAG, "Received from %s - %s", format_mac_address_pretty(wizmote.bssid).c_str(),
+           format_hex_pretty(data, size).c_str());
+
+  if (wizmote.program != 0x91 && wizmote.program != 0x81) {
+    ESP_LOGD(TAG, "Ignoring packet with program %02X", wizmote.program);
+    return false;
   }
 
-  WizMotePacket wizmote = WizMotePacket::build(packet);
-
-  // --- OPTIMIZED LOGGING ---
-  // This executes only for legitimate, small packets that pass the gate.
-  // It prints the parsed data directly, bypassing the muted esp_now debug spray.
-  ESP_LOGI("wizmote", "Legitimate Packet Intercepted -> Button: %d | Sequence: %d", wizmote.button, wizmote.sequence);
-
   if (this->last_sequence_[wizmote.mac_address] == wizmote.sequence) {
-    return;
+    return true;
   }
   this->last_sequence_[wizmote.mac_address] = wizmote.sequence;
 
   this->on_button_->trigger(wizmote);
+  return true;
 }
 
-}  // namespace wizmote
-}  // namespace esphome
+}  // namespace esphome::wizmote

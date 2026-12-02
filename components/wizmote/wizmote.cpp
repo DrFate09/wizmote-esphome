@@ -1,38 +1,50 @@
-#include "wizmote.h"
+#pragma once
 
-#include "esphome/core/log.h"
+#include "esphome/components/espnow/espnow_component.h"
+#include "esphome/core/automation.h"
+#include "esphome/core/component.h"
+#include "esphome/core/helpers.h"
+
+#include <map>
 
 namespace esphome::wizmote {
 
-static const char *const TAG = "wizmote";
+typedef uint64_t MACAddress;
 
-WizMotePacket WizMotePacket::build(const espnow::ESPNowRecvInfo &info, const uint8_t *data, uint8_t size) {
-  WizMotePacket packet;
-  memcpy(packet.bssid, info.src_addr, ESP_NOW_ETH_ALEN);
-  memcpy(&packet.program, data, size);
-  return packet;
-}
+typedef struct __attribute__((__packed__)) WizMotePacket {
+  union {
+    uint8_t bssid[6];
+    MACAddress mac_address;
+  };
 
-void WizMoteListener::setup() { espnow::global_esp_now->register_broadcasted_handler(this); }
+  union {
+    uint8_t program;  // 0x91 for ON button, 0x81 for all others
+    struct __attribute__((__packed__)) {
+      unsigned : 4;
+      unsigned pairing : 1;
+      unsigned : 3;
+    };
+  };
+  uint32_t sequence;     // Incremental sequence number 32 bit unsigned integer LE
+  uint8_t dType1 = 32;   // Data type: button (32)
+  uint8_t button;        // Identifies which button is being pressed
+  uint8_t dType2 = 1;    // Data type: batteryLevel (1)
+  uint8_t batteryLevel;  // WiZMote batteryLevel out of 100
+  uint8_t mac[4];        // CCM MAC (Message Authentication Code)
 
-bool WizMoteListener::on_broadcasted(const espnow::ESPNowRecvInfo &info, const uint8_t *data, uint8_t size) {
-  WizMotePacket wizmote = WizMotePacket::build(info, data, size);
+  static inline WizMotePacket build(const espnow::ESPNowRecvInfo &info, const uint8_t *data, uint8_t size);
+} WizMotePacket;
 
-  ESP_LOGV(TAG, "Received from %s - %s", format_mac_address_pretty(wizmote.bssid).c_str(),
-           format_hex_pretty(data, size).c_str());
+class WizMoteListener : public Component, public espnow::ESPNowBroadcastedHandler {
+ public:
+  void setup() override;
+  bool on_broadcasted(const espnow::ESPNowRecvInfo &info, const uint8_t *data, uint8_t size) override;
 
-  if (wizmote.program != 0x91 && wizmote.program != 0x81) {
-    ESP_LOGD(TAG, "Ignoring packet with program %02X", wizmote.program);
-    return false;
-  }
+  Trigger<WizMotePacket> *get_on_button_trigger() { return this->on_button_; }
 
-  if (this->last_sequence_[wizmote.mac_address] == wizmote.sequence) {
-    return true;
-  }
-  this->last_sequence_[wizmote.mac_address] = wizmote.sequence;
-
-  this->on_button_->trigger(wizmote);
-  return true;
-}
+ protected:
+  std::map<MACAddress, uint32_t> last_sequence_;
+  Trigger<WizMotePacket> *on_button_ = new Trigger<WizMotePacket>();
+};
 
 }  // namespace esphome::wizmote
